@@ -1,0 +1,54 @@
+====================================================================
+ARROW PULSE - GOOGLE PLAY CONSOLE COMPLETE UPLOAD GUIDE
+====================================================================
+
+1. PRIVACY POLICY HOSTING (Free in 2 Minutes):
+   Play Console requires a live HTTPS link for your Privacy Policy.
+   Before uploading, open:
+     D:\Projects\ArrowPulse\PLAY_STORE_DOCS\privacy-policy.html
+   and replace "support@arrowpulsestudio.com" with your real Gmail/Email!
+   Then host it FREE using ANY of these:
+   - Option A (Easiest): Go to https://app.netlify.com/drop -> drag & drop
+     the PLAY_STORE_DOCS folder -> copy the HTTPS URL + "/privacy-policy.html"
+   - Option B: GitHub Pages (create free repo, upload privacy-policy.html, enable Pages)
+   - Option C: Blogger / Google Sites (paste the Privacy Policy text and publish)
+
+2. STORE LISTING TEXT (Copy-Paste into Play Console):
+   - App Name: ArrowPulse - Snake Arrow Puzzle
+   - Short Description (max 80 chars):
+     Untangle 400 curved snake-arrow puzzles! Smooth logic maze & brain teaser.
+   - Full Description:
+     Challenge your mind with ArrowPulse, a sleek and relaxing yet deeply tactical snake-arrow escape puzzle game!
+
+     Tap each curved arrow in the right order so it slithers smoothly out of the maze without colliding into others. Start with compact Heart, Home, and Diamond puzzles, then master 400 handcrafted stages up to Apex Legend!
+
+     KEY FEATURES:
+     - 400 Progressive Levels across 6 Ranks: Bronze, Silver, Gold, Platinum, Diamond, and Apex Legend
+     - Unique Shape Puzzles: Heart, Home, Crown, Star, Tree, Butterfly, Shield & Dense Mazes
+     - Silky Snake-Slither Physics & Pinch-to-Zoom for huge expert boards
+     - Animated Stage Worlds & Cute Companion Mascots that evolve as you climb
+     - Smart Hint & Reset system with bonus coins earned every level
+     - 100% Offline Gameplay - play anywhere, anytime!
+
+3. PLAY CONSOLE "APP CONTENT" ANSWERS:
+   - Privacy Policy URL: (Paste your hosted privacy-policy.html link)
+   - Ads: "No, my app does not contain ads"
+   - App Access: "All functionality is available without special access"
+   - Content Rating (IARC): Games -> Puzzle / Logic -> Select "No" to violence/gambling -> Rated Everyone / 3+
+   - Target Audience: Ages 13+ (or All ages / 9-12 & 13+ -> safe because zero data collected!)
+   - Data Safety Form:
+     * Does your app collect or share any of the required user data types? -> "NO"
+     * Click Next -> Submit!
+
+4. PLAY CONSOLE GRAPHICS NEEDED:
+   - App Icon: 512x512 PNG (use your game_icon.png resized to 512x512)
+   - Feature Graphic: 1024x500 PNG (use Gemini prompt below!)
+   - Phone Screenshots: Take 4-6 screenshots from your phone/emulator (Road Map, Level 1 Heart, Dense Level, Ranks Screen)
+
+   Gemini Feature Graphic Prompt (1024x500):
+   "Wide horizontal Google Play Store feature graphic banner 1024x500, clean bright pastel light-mode background, colorful curved snake arrows slithering out of a heart puzzle on the right, cute cheerful waving cartoon cat mascot on the left, bold modern title ArrowPulse in dark navy sans-serif font, crisp flat-3D mobile game art"
+
+5. UPLOAD BUILD (.AAB):
+   Upload ONLY the Release Signed Bundle:
+     D:\Projects\ArrowPulse\RELEASE_OUTPUT\ArrowPulse-playstore.aab
+   (Never upload a debug .aab!)

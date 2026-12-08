@@ -1,0 +1,32 @@
+# Gradle & Build Outputs
+.gradle/
+build/
+app/build/
+app/release/
+app/debug/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.zip
+*.rar
+
+# Secrets & Play Store Signing Keys (NEVER push to GitHub!)
+keystore/
+*.jks
+*.keystore
+keystore.properties
+RELEASE_OUTPUT/
+local.properties
+*.bak
+
+# Stray temp files
+it.minRp
+min(34
+
+# IDE & OS Files
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
