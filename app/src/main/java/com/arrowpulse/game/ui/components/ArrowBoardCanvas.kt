@@ -1,8 +1,5 @@
 package com.arrowpulse.game.ui.components
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -35,18 +32,26 @@ import androidx.compose.ui.unit.sp
 import com.arrowpulse.game.model.ArrowEntity
 import com.arrowpulse.game.model.GridPoint
 import com.arrowpulse.game.ui.theme.AppColors
+import java.util.Locale
 import kotlin.math.*
-
-data class EscapingArrowAnim(
-    val arrow: ArrowEntity,
-    val progress: Animatable<Float, *> = Animatable(0f)
-)
 
 data class BlockedFlash(
     val arrowId: Int,
     val fromHead: GridPoint,
     val hitPoint: GridPoint,
     val blockerSteps: Int
+)
+
+private class EscapingSnake(
+    val arrow: ArrowEntity,
+    var elapsedSec: Float = 0f,
+    val durationSec: Float = 2.00f
+)
+
+private class BouncingSnake(
+    val flash: BlockedFlash,
+    var elapsedSec: Float = 0f,
+    val durationSec: Float = 0.28f
 )
 
 private class SnakePolyline(
@@ -58,23 +63,25 @@ private class SnakePolyline(
 @Composable
 fun ArrowBoardCanvas(
     levelKey: Int,
-    gridSize: Int,
+    cols: Int,
+    rows: Int,
     shapeCells: Set<GridPoint>,
     remainingArrows: List<ArrowEntity>,
     hintArrowId: Int?,
-    lastEscapedArrow: ArrowEntity?,
-    blockedFlash: BlockedFlash?,
+    escapeEvent: Pair<Int, ArrowEntity>?,
+    blockedEvent: Pair<Int, BlockedFlash>?,
     onArrowTapped: (ArrowEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val escapingList = remember { mutableStateListOf<EscapingArrowAnim>() }
-    val bounceAnim = remember { Animatable(0f) }
+    // Independent state lists: multiple tapped arrows slither simultaneously without cancelling each other!
+    val escapingList = remember { mutableStateListOf<EscapingSnake>() }
+    val bouncingList = remember { mutableStateListOf<BouncingSnake>() }
     var hintPhase by remember { mutableFloatStateOf(0f) }
+    var animFrameTick by remember { mutableLongStateOf(0L) }
 
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
 
-    // Always invoke the freshest lambda even across Next Level transitions!
     val latestOnArrowTapped by rememberUpdatedState(onArrowTapped)
     val latestRemaining by rememberUpdatedState(remainingArrows)
 
@@ -82,36 +89,57 @@ fun ArrowBoardCanvas(
         zoomScale = 1f
         panOffset = Offset.Zero
         escapingList.clear()
+        bouncingList.clear()
+        hintPhase = 0f
     }
 
-    LaunchedEffect(lastEscapedArrow?.id, levelKey) {
-        val escaped = lastEscapedArrow ?: return@LaunchedEffect
-        val item = EscapingArrowAnim(escaped)
-        escapingList.add(item)
-        item.progress.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = 1300, easing = CubicBezierEasing(0.25f, 0.05f, 0.20f, 1.0f))
-        )
-        escapingList.remove(item)
-    }
-
-    LaunchedEffect(blockedFlash) {
-        if (blockedFlash != null) {
-            bounceAnim.snapTo(0f)
-            bounceAnim.animateTo(1f, tween(durationMillis = 260))
+    // Queue newly tapped clear arrow synchronously (does NOT cancel previous running arrows!)
+    LaunchedEffect(escapeEvent?.first, levelKey) {
+        val ev = escapeEvent ?: return@LaunchedEffect
+        if (escapingList.none { it.arrow.id == ev.second.id }) {
+            escapingList.add(EscapingSnake(ev.second))
         }
     }
 
-    LaunchedEffect(hintArrowId) {
-        if (hintArrowId == null) {
-            hintPhase = 0f
-            return@LaunchedEffect
-        }
-        val start = withFrameNanos { it }
-        while (true) {
+    LaunchedEffect(blockedEvent?.first, levelKey) {
+        val ev = blockedEvent ?: return@LaunchedEffect
+        bouncingList.removeAll { it.flash.arrowId == ev.second.arrowId }
+        bouncingList.add(BouncingSnake(ev.second))
+    }
+
+    // Wall-clock frame-driven animation loop -> immune to device Animator Scale 0x / Battery Saver!
+    val hasActiveAnim = escapingList.isNotEmpty() || bouncingList.isNotEmpty() || hintArrowId != null
+    LaunchedEffect(levelKey, hasActiveAnim) {
+        if (!hasActiveAnim) return@LaunchedEffect
+        var lastNanos = withFrameNanos { it }
+        while (escapingList.isNotEmpty() || bouncingList.isNotEmpty() || hintArrowId != null) {
             val now = withFrameNanos { it }
-            hintPhase = ((now - start) / 1_000_000_000f) * 8.5f
-            if (hintPhase > 22f) break
+            val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+            lastNanos = now
+
+            if (hintArrowId != null) {
+                hintPhase += dt * 8.5f
+            } else {
+                hintPhase = 0f
+            }
+
+            for (i in escapingList.indices.reversed()) {
+                val item = escapingList[i]
+                item.elapsedSec += dt
+                if (item.elapsedSec >= item.durationSec) {
+                    escapingList.removeAt(i)
+                }
+            }
+
+            for (i in bouncingList.indices.reversed()) {
+                val b = bouncingList[i]
+                b.elapsedSec += dt
+                if (b.elapsedSec >= b.durationSec) {
+                    bouncingList.removeAt(i)
+                }
+            }
+
+            animFrameTick = now
         }
     }
 
@@ -124,7 +152,7 @@ fun ArrowBoardCanvas(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(levelKey, gridSize) {
+                .pointerInput(levelKey, cols, rows) {
                     val touchSlop = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val firstDown = awaitFirstDown(requireUnconsumed = false)
@@ -165,6 +193,7 @@ fun ArrowBoardCanvas(
                                 totalPan += pan.getDistance()
                                 lastPos = change.position
 
+                                val tapSlop = if (zoomScale > 1.02f) touchSlop else touchSlop * 2.5f
                                 if (!wasMultiTouch && zoomScale > 1.02f && totalPan > touchSlop) {
                                     val maxPanX = (zoomScale - 1f) * size.width * 0.52f
                                     val maxPanY = (zoomScale - 1f) * size.height * 0.52f
@@ -177,16 +206,22 @@ fun ArrowBoardCanvas(
                             }
                         }
 
-                        if (!wasMultiTouch && totalPan <= touchSlop) {
+                        val finalTapSlop = if (zoomScale > 1.02f) touchSlop else touchSlop * 2.5f
+                        if (!wasMultiTouch && totalPan <= finalTapSlop) {
                             val center = Offset(size.width / 2f, size.height / 2f)
                             val boardTap = center + (lastPos - center - panOffset) / zoomScale
 
-                            val availMin = min(size.width.toFloat(), size.height.toFloat()) * 0.90f
-                            val maxCellPx = 20.dp.toPx()
-                            val cellSize = min(availMin / gridSize.coerceAtLeast(1), maxCellPx).coerceAtLeast(4f)
-                            val totalGridW = cellSize * gridSize
+                            val availW = size.width * 0.94f
+                            val availH = size.height * 0.94f
+                            val maxCellPx = 24.dp.toPx()
+                            val cellSize = min(
+                                min(availW / cols.coerceAtLeast(1), availH / rows.coerceAtLeast(1)),
+                                maxCellPx
+                            ).coerceAtLeast(4f)
+                            val totalGridW = cellSize * cols
+                            val totalGridH = cellSize * rows
                             val gx0 = (size.width - totalGridW) * 0.5f
-                            val gy0 = (size.height - totalGridW) * 0.5f
+                            val gy0 = (size.height - totalGridH) * 0.5f
 
                             fun toPx(pt: GridPoint) = Offset(gx0 + (pt.x + 0.5f) * cellSize, gy0 + (pt.y + 0.5f) * cellSize)
 
@@ -194,11 +229,17 @@ fun ArrowBoardCanvas(
                             var bestDist = cellSize * 0.72f
 
                             for (arrow in latestRemaining) {
-                                for (i in 0 until arrow.points.size - 1) {
-                                    val d = pointToSegmentDist(boardTap, toPx(arrow.points[i]), toPx(arrow.points[i + 1]))
-                                    if (d < bestDist) {
-                                        bestDist = d
-                                        bestArrow = arrow
+                                if (arrow.points.size == 1) {
+                                    val p0 = toPx(arrow.points[0])
+                                    val d = hypot(boardTap.x - p0.x, boardTap.y - p0.y)
+                                    if (d < bestDist) { bestDist = d; bestArrow = arrow }
+                                } else {
+                                    for (i in 0 until arrow.points.size - 1) {
+                                        val d = pointToSegmentDist(boardTap, toPx(arrow.points[i]), toPx(arrow.points[i + 1]))
+                                        if (d < bestDist) {
+                                            bestDist = d
+                                            bestArrow = arrow
+                                        }
                                     }
                                 }
                             }
@@ -207,18 +248,25 @@ fun ArrowBoardCanvas(
                     }
                 }
         ) {
+            // Subscribe Canvas to per-frame tick while any snake is slithering
+            val frameRead = animFrameTick
             if (size.width < 16f || size.height < 16f) return@Canvas
 
-            val availMin = min(size.width, size.height) * 0.90f
-            val maxCellPx = 20.dp.toPx()
-            val cellSize = min(availMin / gridSize.coerceAtLeast(1), maxCellPx).coerceAtLeast(4f)
-            val totalGridW = cellSize * gridSize
+            val availW = size.width * 0.94f
+            val availH = size.height * 0.94f
+            val maxCellPx = 24.dp.toPx()
+            val cellSize = min(
+                min(availW / cols.coerceAtLeast(1), availH / rows.coerceAtLeast(1)),
+                maxCellPx
+            ).coerceAtLeast(4f)
+            val totalGridW = cellSize * cols
+            val totalGridH = cellSize * rows
             val gx0 = (size.width - totalGridW) * 0.5f
-            val gy0 = (size.height - totalGridW) * 0.5f
+            val gy0 = (size.height - totalGridH) * 0.5f
             val boardExtent = max(size.width, size.height)
 
-            val strokeW = (cellSize * 0.21f).coerceIn(2.0.dp.toPx(), 4.2.dp.toPx())
-            val headSize = (cellSize * 0.39f).coerceIn(4.0.dp.toPx(), 7.6.dp.toPx())
+            val strokeW = (cellSize * 0.22f).coerceIn(2.0.dp.toPx(), 4.2.dp.toPx())
+            val headSize = (cellSize * 0.40f).coerceIn(4.0.dp.toPx(), 7.8.dp.toPx())
 
             fun cellCenter(pt: GridPoint): Offset =
                 Offset(gx0 + (pt.x + 0.5f) * cellSize, gy0 + (pt.y + 0.5f) * cellSize)
@@ -227,12 +275,13 @@ fun ArrowBoardCanvas(
                 translate(left = panOffset.x, top = panOffset.y)
                 scale(scaleX = zoomScale, scaleY = zoomScale, pivot = center)
             }) {
+                // Full-area edge-to-edge 0.5-step micro-dot matrix
                 val edgePad = 12.dp.toPx()
                 val halfStep = cellSize * 0.5f
                 val iMin = ceil(((edgePad - gx0) / halfStep).toDouble()).toInt().coerceAtLeast(-60)
-                val iMax = floor(((size.width - edgePad - gx0) / halfStep).toDouble()).toInt().coerceAtMost(120)
+                val iMax = floor(((size.width - edgePad - gx0) / halfStep).toDouble()).toInt().coerceAtMost(140)
                 val jMin = ceil(((edgePad - gy0) / halfStep).toDouble()).toInt().coerceAtLeast(-60)
-                val jMax = floor(((size.height - edgePad - gy0) / halfStep).toDouble()).toInt().coerceAtMost(120)
+                val jMax = floor(((size.height - edgePad - gy0) / halfStep).toDouble()).toInt().coerceAtMost(160)
 
                 val dotRadius = (cellSize * 0.056f).coerceIn(1.0.dp.toPx(), 1.65.dp.toPx())
                 val midDotRadius = dotRadius * 0.72f
@@ -246,7 +295,7 @@ fun ArrowBoardCanvas(
                         val iOdd = i.mod(2) == 1
                         val gx = (i - 1) / 2
                         val isCenter = iOdd && jOdd
-                        val inShape = isCenter && gx in 0 until gridSize && gy in 0 until gridSize &&
+                        val inShape = isCenter && gx in 0 until cols && gy in 0 until rows &&
                                       GridPoint(gx, gy) in shapeCells
 
                         drawCircle(
@@ -261,22 +310,24 @@ fun ArrowBoardCanvas(
                     }
                 }
 
+                // Draw resting, dancing-hint, and blocked-bouncing snakes
                 for (arrow in remainingArrows) {
                     val poly = buildSnakePolyline(arrow, ::cellCenter, cellSize, boardExtent)
-                    val isBlocked = blockedFlash?.arrowId == arrow.id
+                    val bounce = bouncingList.firstOrNull { it.flash.arrowId == arrow.id }
                     val isHinted = hintArrowId == arrow.id
 
                     val slideDist = when {
-                        isBlocked -> {
-                            val maxNudge = min(cellSize * 0.30f, (blockedFlash!!.blockerSteps - 0.35f) * cellSize)
+                        bounce != null -> {
+                            val bp = (bounce.elapsedSec / bounce.durationSec).coerceIn(0f, 1f)
+                            val maxNudge = min(cellSize * 0.30f, (bounce.flash.blockerSteps - 0.35f) * cellSize)
                                 .coerceAtLeast(cellSize * 0.14f)
-                            sin(bounceAnim.value * PI.toFloat()) * maxNudge
+                            sin(bp * PI.toFloat()) * maxNudge
                         }
                         isHinted -> abs(sin(hintPhase)) * (cellSize * 0.24f)
                         else -> 0f
                     }
 
-                    val color = if (isBlocked && bounceAnim.value < 0.85f) {
+                    val color = if (bounce != null && (bounce.elapsedSec / bounce.durationSec) < 0.85f) {
                         AppColors.CoralError
                     } else {
                         AppColors.ArrowPalette[arrow.colorIndex % AppColors.ArrowPalette.size]
@@ -294,11 +345,14 @@ fun ArrowBoardCanvas(
                     )
                 }
 
+                // Draw ALL simultaneously escaping snakes gliding smoothly along their exact curves!
                 for (esc in escapingList) {
-                    val p = esc.progress.value
+                    val p = (esc.elapsedSec / esc.durationSec).coerceIn(0f, 1f)
+                    // Gentle start, smooth steady slither across curves & out of board
+                    val eased = p * p * (2.3f - 1.3f * p)
                     val poly = buildSnakePolyline(esc.arrow, ::cellCenter, cellSize, boardExtent)
-                    val travel = p * (poly.bodyLen + boardExtent * 1.05f)
-                    val alpha = if (p > 0.78f) ((1f - p) / 0.22f).coerceIn(0f, 1f) else 1f
+                    val travel = eased * (poly.bodyLen + boardExtent * 1.15f)
+                    val alpha = if (p > 0.88f) ((1f - p) / 0.12f).coerceIn(0f, 1f) else 1f
                     val color = AppColors.ArrowPalette[esc.arrow.colorIndex % AppColors.ArrowPalette.size]
 
                     drawSnakeAlongPolyline(
@@ -330,7 +384,7 @@ fun ArrowBoardCanvas(
                     }
             ) {
                 Text(
-                    text = String.format(java.util.Locale.US, "%.1fx • Reset", zoomScale),
+                    text = String.format(Locale.US, "%.1fx • Reset", zoomScale),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = AppColors.IndigoAccent,
@@ -364,7 +418,8 @@ private fun buildSnakePolyline(
     )
 
     val fine = mutableListOf<Offset>()
-    val cornerRadius = cellSize * 0.16f
+    // Smooth rounded snake curves along U-turns, L-bends & S-curves
+    val cornerRadius = cellSize * 0.25f
     fine.add(ctrl.first())
 
     for (i in 1 until ctrl.lastIndex) {
@@ -389,7 +444,7 @@ private fun buildSnakePolyline(
         val ax = curr.x - uInX * r; val ay = curr.y - uInY * r
         val bx = curr.x + uOutX * r; val by = curr.y + uOutY * r
 
-        val steps = 6
+        val steps = 7
         for (s in 0..steps) {
             val t = s.toFloat() / steps
             val mt = 1f - t

@@ -39,7 +39,8 @@ data class ArrowEntity(
 
 data class LevelData(
     val levelNumber: Int,
-    val gridSize: Int,
+    val cols: Int,
+    val rows: Int,
     val shapeName: String,
     val shapeCells: Set<GridPoint>,
     val arrows: List<ArrowEntity>

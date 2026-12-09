@@ -460,6 +460,61 @@ fun GameplayScreen(
     onBack: () -> Unit
 ) {
     var activeLevel by remember(levelNumber) { mutableIntStateOf(levelNumber) }
+
+    // key(activeLevel) tears down old gesture detectors, dialogs & states cleanly on EVERY Next Level!
+    key(activeLevel) {
+        GameplayLevelContent(
+            activeLevel = activeLevel,
+            coins = coins,
+            hintsRemaining = hintsRemaining,
+            resetsRemaining = resetsRemaining,
+            soundEnabled = soundEnabled,
+            onToggleSound = onToggleSound,
+            onConsumeHint = onConsumeHint,
+            onBuyHintWithCoins = onBuyHintWithCoins,
+            onConsumeReset = onConsumeReset,
+            onBuyResetWithCoins = onBuyResetWithCoins,
+            onPlayExitSound = onPlayExitSound,
+            onPlayBlockedSound = onPlayBlockedSound,
+            onPlayHintSound = onPlayHintSound,
+            onPlayWinSound = onPlayWinSound,
+            onPlayRankUpSound = onPlayRankUpSound,
+            onPlayGameOverSound = onPlayGameOverSound,
+            onLoadProgress = onLoadProgress,
+            onSaveProgress = onSaveProgress,
+            onClearProgress = onClearProgress,
+            onLevelCompleted = onLevelCompleted,
+            onAdvanceLevel = { nextLv -> activeLevel = nextLv.coerceAtMost(TOTAL_GAME_LEVELS) },
+            onBack = onBack
+        )
+    }
+}
+
+@Composable
+private fun GameplayLevelContent(
+    activeLevel: Int,
+    coins: Int,
+    hintsRemaining: Int,
+    resetsRemaining: Int,
+    soundEnabled: Boolean,
+    onToggleSound: () -> Unit,
+    onConsumeHint: () -> Boolean,
+    onBuyHintWithCoins: () -> Boolean,
+    onConsumeReset: () -> Boolean,
+    onBuyResetWithCoins: () -> Boolean,
+    onPlayExitSound: (Int) -> Unit,
+    onPlayBlockedSound: () -> Unit,
+    onPlayHintSound: () -> Unit,
+    onPlayWinSound: () -> Unit,
+    onPlayRankUpSound: () -> Unit,
+    onPlayGameOverSound: () -> Unit,
+    onLoadProgress: (Int) -> SavedLevelProgress?,
+    onSaveProgress: (Int, List<Int>, Int, Int, Int) -> Unit,
+    onClearProgress: (Int) -> Unit,
+    onLevelCompleted: (LevelClearSummary) -> LevelClearSummary,
+    onAdvanceLevel: (Int) -> Unit,
+    onBack: () -> Unit
+) {
     var levelData by remember { mutableStateOf<LevelData?>(null) }
     val remainingArrows = remember { mutableStateListOf<ArrowEntity>() }
 
@@ -471,8 +526,11 @@ fun GameplayScreen(
     var lastExitMs by remember { mutableLongStateOf(0L) }
     var isRunning by remember { mutableStateOf(false) }
     var hintArrowId by remember { mutableStateOf<Int?>(null) }
-    var lastEscaped by remember { mutableStateOf<ArrowEntity?>(null) }
-    var blockedFlash by remember { mutableStateOf<BlockedFlash?>(null) }
+    var escapeSeq by remember { mutableIntStateOf(0) }
+    var escapeEvent by remember { mutableStateOf<Pair<Int, ArrowEntity>?>(null) }
+    var blockedSeq by remember { mutableIntStateOf(0) }
+    var blockedEvent by remember { mutableStateOf<Pair<Int, BlockedFlash>?>(null) }
+    var pendingWinSummary by remember { mutableStateOf<LevelClearSummary?>(null) }
     var winSummary by remember { mutableStateOf<LevelClearSummary?>(null) }
     var showGameOver by remember { mutableStateOf(false) }
     var showNoHintDialog by remember { mutableStateOf(false) }
@@ -480,31 +538,17 @@ fun GameplayScreen(
     var showExitConfirmDialog by remember { mutableStateOf(false) }
     var confettiTick by remember { mutableIntStateOf(0) }
 
-    // Intercept system back button during gameplay to show "Are you sure?" dialog
     BackHandler(enabled = winSummary == null && !showGameOver && !showNoHintDialog && !showNoResetDialog) {
-        if (showExitConfirmDialog) {
-            showExitConfirmDialog = false
-        } else {
-            showExitConfirmDialog = true
-        }
+        showExitConfirmDialog = !showExitConfirmDialog
     }
 
-    // Generate & restore saved mid-level progress whenever activeLevel changes!
-    LaunchedEffect(activeLevel) {
-        isRunning = false
-        winSummary = null
-        showGameOver = false
-        showExitConfirmDialog = false
-        hintArrowId = null
-        lastEscaped = null
-        blockedFlash = null
-
+    LaunchedEffect(Unit) {
         val generated = withContext(Dispatchers.Default) {
             runCatching { LevelGenerator.generateLevel(activeLevel) }.getOrElse {
                 val safeArrows = (1..7).map { i ->
                     ArrowEntity(i, listOf(GridPoint(2, i + 1), GridPoint(4, i + 1), GridPoint(6, i + 1)), Direction.RIGHT, i % 7)
                 }
-                LevelData(activeLevel, 11, "Puzzle", safeArrows.flatMap { it.points }.toSet(), safeArrows)
+                LevelData(activeLevel, 10, 12, "Puzzle", safeArrows.flatMap { it.points }.toSet(), safeArrows)
             }
         }
         levelData = generated
@@ -520,18 +564,14 @@ fun GameplayScreen(
                 elapsedSec = saved.elapsedSec
             } else {
                 remainingArrows.addAll(generated.arrows)
-                mistakes = 0; movesCount = 0; elapsedSec = 0
             }
         } else {
             remainingArrows.addAll(generated.arrows)
-            mistakes = 0; movesCount = 0; elapsedSec = 0
         }
-        idleSeconds = 0
-        comboCount = 0
         isRunning = true
     }
 
-    LaunchedEffect(activeLevel, isRunning) {
+    LaunchedEffect(isRunning) {
         while (isRunning) {
             delay(1000)
             elapsedSec++
@@ -539,11 +579,12 @@ fun GameplayScreen(
         }
     }
 
-    LaunchedEffect(blockedFlash) {
-        if (blockedFlash != null) {
-            delay(300)
-            blockedFlash = null
-        }
+    LaunchedEffect(pendingWinSummary) {
+        val ready = pendingWinSummary ?: return@LaunchedEffect
+        delay(850)
+        confettiTick++
+        winSummary = ready
+        pendingWinSummary = null
     }
 
     LaunchedEffect(hintArrowId) {
@@ -592,19 +633,11 @@ fun GameplayScreen(
         comboCount = 0
         isRunning = true
         hintArrowId = null
-        lastEscaped = null
-        blockedFlash = null
+        escapeEvent = null
+        blockedEvent = null
+        pendingWinSummary = null
         winSummary = null
         showGameOver = false
-    }
-
-    fun goToNextLevel(nextLv: Int) {
-        winSummary = null
-        showGameOver = false
-        hintArrowId = null
-        lastEscaped = null
-        blockedFlash = null
-        activeLevel = nextLv.coerceAtMost(TOTAL_GAME_LEVELS)
     }
 
     val currentData = levelData
@@ -731,17 +764,18 @@ fun GameplayScreen(
                 ) {
                     ArrowBoardCanvas(
                         levelKey = activeLevel,
-                        gridSize = currentData.gridSize,
+                        cols = currentData.cols,
+                        rows = currentData.rows,
                         shapeCells = currentData.shapeCells,
                         remainingArrows = remainingArrows,
                         hintArrowId = hintArrowId,
-                        lastEscapedArrow = lastEscaped,
-                        blockedFlash = blockedFlash,
+                        escapeEvent = escapeEvent,
+                        blockedEvent = blockedEvent,
                         onArrowTapped = { tapped ->
                             if (!isRunning) return@ArrowBoardCanvas
                             idleSeconds = 0
                             movesCount++
-                            val hit = LevelGenerator.findBlockingHitPoint(tapped, remainingArrows, currentData.gridSize)
+                            val hit = LevelGenerator.findBlockingHitPoint(tapped, remainingArrows, currentData.cols, currentData.rows)
                             if (hit == null) {
                                 val now = System.currentTimeMillis()
                                 comboCount = if (now - lastExitMs < 1400L) comboCount + 1 else 0
@@ -749,7 +783,8 @@ fun GameplayScreen(
                                 onPlayExitSound(comboCount)
 
                                 if (hintArrowId == tapped.id) hintArrowId = null
-                                lastEscaped = tapped
+                                escapeSeq++
+                                escapeEvent = escapeSeq to tapped
                                 remainingArrows.remove(tapped)
                                 if (remainingArrows.isNotEmpty()) {
                                     onSaveProgress(activeLevel, remainingArrows.map { it.id }, mistakes, movesCount, elapsedSec)
@@ -770,13 +805,13 @@ fun GameplayScreen(
                                     } else {
                                         onPlayWinSound()
                                     }
-                                    confettiTick++
-                                    winSummary = enriched
+                                    pendingWinSummary = enriched
                                 }
                             } else {
                                 mistakes++
                                 val steps = kotlin.math.abs(hit.x - tapped.head.x) + kotlin.math.abs(hit.y - tapped.head.y)
-                                blockedFlash = BlockedFlash(tapped.id, tapped.head, hit, steps.coerceAtLeast(1))
+                                blockedSeq++
+                                blockedEvent = blockedSeq to BlockedFlash(tapped.id, tapped.head, hit, steps.coerceAtLeast(1))
 
                                 if (mistakes >= MAX_MISTAKES) {
                                     onClearProgress(activeLevel)
@@ -847,7 +882,7 @@ fun GameplayScreen(
                                     if (!isRunning) return@clickable
                                     idleSeconds = 0
                                     val candidate = remainingArrows.firstOrNull {
-                                        LevelGenerator.findBlockingHitPoint(it, remainingArrows, currentData.gridSize) == null
+                                        LevelGenerator.findBlockingHitPoint(it, remainingArrows, currentData.cols, currentData.rows) == null
                                     } ?: return@clickable
 
                                     if (onConsumeHint()) {
@@ -929,14 +964,14 @@ fun GameplayScreen(
                     ) {
                         IconHintBulb(color = AppColors.AmberHint, size = 44.dp)
                         Text("Out of Hints!", fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = AppColors.TextPrimary)
-                        Text("Clear levels cleanly to earn free Bonus Hints!", fontSize = 13.sp, color = AppColors.TextSecondary, textAlign = TextAlign.Center)
+                        Text("Clear 10 stages to earn a free Hint or unlock with coins!", fontSize = 13.sp, color = AppColors.TextSecondary, textAlign = TextAlign.Center)
                         if (coins >= HINT_COIN_COST) {
                             Button(
                                 onClick = {
                                     if (onBuyHintWithCoins()) {
                                         showNoHintDialog = false
                                         val candidate = remainingArrows.firstOrNull {
-                                            LevelGenerator.findBlockingHitPoint(it, remainingArrows, currentData.gridSize) == null
+                                            LevelGenerator.findBlockingHitPoint(it, remainingArrows, currentData.cols, currentData.rows) == null
                                         }
                                         if (candidate != null) {
                                             hintArrowId = candidate.id
@@ -973,7 +1008,7 @@ fun GameplayScreen(
                     ) {
                         IconResetLoop(color = AppColors.IndigoAccent, size = 42.dp)
                         Text("Out of Resets!", fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = AppColors.TextPrimary)
-                        Text("Complete stages to earn more free Resets!", fontSize = 13.sp, color = AppColors.TextSecondary, textAlign = TextAlign.Center)
+                        Text("Complete 10 stages to earn a free Reset or unlock with coins!", fontSize = 13.sp, color = AppColors.TextSecondary, textAlign = TextAlign.Center)
                         if (coins >= RESET_COIN_COST) {
                             Button(
                                 onClick = {
@@ -1138,7 +1173,7 @@ fun GameplayScreen(
                                     }
                                     if (!win.completedFinal400) {
                                         Button(
-                                            onClick = { goToNextLevel(win.levelNumber + 1) },
+                                            onClick = { onAdvanceLevel(win.levelNumber + 1) },
                                             modifier = Modifier.weight(1f).height(50.dp),
                                             shape = RoundedCornerShape(16.dp),
                                             colors = ButtonDefaults.buttonColors(containerColor = AppColors.IndigoAccent)
@@ -1188,7 +1223,7 @@ fun GameplayScreen(
                                         Text("Road Map", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary, maxLines = 1, softWrap = false)
                                     }
                                     Button(
-                                        onClick = { goToNextLevel(win.levelNumber + 1) },
+                                        onClick = { onAdvanceLevel(win.levelNumber + 1) },
                                         modifier = Modifier.weight(1f).height(50.dp),
                                         shape = RoundedCornerShape(16.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = AppColors.IndigoAccent)
@@ -1209,7 +1244,6 @@ fun GameplayScreen(
         }
     }
 }
-
 @Composable
 fun RanksScreen(
     title: String,
