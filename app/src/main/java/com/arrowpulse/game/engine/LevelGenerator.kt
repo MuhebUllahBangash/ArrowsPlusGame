@@ -21,7 +21,6 @@ object LevelGenerator {
         MAZE("Dense Maze")
     }
 
-    // Scale < 1.0 keeps small stages tightly clustered in the exact center instead of covering the whole card!
     private fun isInsideShape(x: Int, y: Int, gridSize: Int, kind: ShapeKind, scale: Double): Boolean {
         val nx = (((x + 0.5) / gridSize) * 2.0 - 1.0) / scale
         val ny = (((y + 0.5) / gridSize) * 2.0 - 1.0) / scale
@@ -98,14 +97,14 @@ object LevelGenerator {
     )
 
     private fun specFor(lvl: Int): LevelSpec = when {
-        lvl <= 5   -> LevelSpec(11, 0.62, 3, 6,  14) // Small tight Heart/Home right in the center!
-        lvl <= 15  -> LevelSpec(12, 0.72, 3, 7,  12)
-        lvl <= 35  -> LevelSpec(13, 0.84, 4, 8,  10)
-        lvl <= 70  -> LevelSpec(15, 0.92, 4, 9,  8)
-        lvl <= 120 -> LevelSpec(17, 0.96, 4, 10, 6)
-        lvl <= 200 -> LevelSpec(19, 0.98, 4, 10, 5)
+        lvl <= 5   -> LevelSpec(11, 0.62, 3, 6,  12)
+        lvl <= 15  -> LevelSpec(12, 0.72, 3, 7,  10)
+        lvl <= 35  -> LevelSpec(13, 0.84, 4, 8,  8)
+        lvl <= 70  -> LevelSpec(15, 0.92, 4, 9,  7)
+        lvl <= 120 -> LevelSpec(17, 0.96, 4, 10, 5)
+        lvl <= 200 -> LevelSpec(19, 0.98, 4, 10, 4)
         lvl <= 300 -> LevelSpec(21, 1.00, 5, 11, 4)
-        else       -> LevelSpec(23, 1.00, 5, 12, 4)
+        else       -> LevelSpec(23, 1.00, 5, 12, 3)
     }
 
     fun generateLevel(levelNumber: Int): LevelData {
@@ -131,9 +130,8 @@ object LevelGenerator {
                 seed = lvl * 10007L + attempt * 7919L + 6133L
             )
             val eval = evaluateToughness(candidate, spec.gridSize)
-            if (eval.solvable) {
+            if (eval.solvable && candidate.size >= 5) {
                 val covered = candidate.sumOf { it.points.size }
-                // Reward deep multi-wave dependencies, few immediately free arrows, and high density!
                 val totalScore = eval.waves * 120 - eval.wave1Count * 22 + covered * 4
                 if (totalScore > bestScore) {
                     bestScore = totalScore
@@ -142,7 +140,8 @@ object LevelGenerator {
             }
         }
 
-        if (bestArrows.isEmpty()) {
+        // Guaranteed multi-arrow fallback if somehow needed
+        if (bestArrows.size < 5) {
             val fallback = mutableListOf<ArrowEntity>()
             var id = 1
             for (y in 0 until spec.gridSize) {
@@ -151,12 +150,13 @@ object LevelGenerator {
                     fallback.add(ArrowEntity(id++, rowPts, Direction.RIGHT, id % 7))
                 }
             }
-            if (fallback.isEmpty()) {
-                fallback.add(
-                    ArrowEntity(1, listOf(GridPoint(0, 0), GridPoint(1, 0), GridPoint(2, 0)), Direction.RIGHT, 0)
-                )
+            if (fallback.size >= 5) {
+                bestArrows = fallback
+            } else {
+                bestArrows = (0 until 6).map { row ->
+                    ArrowEntity(row + 1, listOf(GridPoint(2, row + 2), GridPoint(3, row + 2), GridPoint(4, row + 2)), Direction.RIGHT, row % 7)
+                }
             }
-            bestArrows = fallback
         }
 
         val normalized = bestArrows.mapIndexed { idx, a ->
@@ -194,9 +194,11 @@ object LevelGenerator {
         val placed = mutableListOf<ArrowEntity>()
         val mid = (gridSize - 1) / 2.0
 
-        val orderedCells = shapeCells.sortedBy {
-            hypot(it.x - mid, it.y - mid) + rng.nextDouble() * 0.75
-        }
+        // Precompute random tie-breaker ONCE per cell so TimSort never throws Comparison contract exception on Android!
+        val orderedCells = shapeCells
+            .map { cell -> cell to (hypot(cell.x - mid, cell.y - mid) + rng.nextDouble() * 0.75) }
+            .sortedBy { it.second }
+            .map { it.first }
 
         fun isValidCell(x: Int, y: Int): Boolean =
             x in 0 until gridSize && y in 0 until gridSize && allowed[y][x] && !occupied[y][x]
@@ -317,9 +319,6 @@ object LevelGenerator {
                         if (bx in 0 until gridSize && by in 0 until gridSize && occupied[by][bx]) adj++
                     }
 
-                    // Key Toughness Driver:
-                    // Reward heads whose exit ray crosses THROUGH remaining shape cells (so future outer snakes block them!)
-                    // and reward heads/necks that block already-placed snakes!
                     val blocksExisting = (if (blocksRay[head.y][head.x]) 8.0 else 0.0) +
                                          (if (blocksRay[ny][nx]) 5.0 else 0.0)
                     val crossingBonus = rayAllowed * 1.4
@@ -338,7 +337,6 @@ object LevelGenerator {
             if (!placeSnake(pick.head, pick.neck, pick.dir, desiredLen)) break
         }
 
-        // Fill remaining 2-3 cell pockets tightly
         var pass2 = true
         while (pass2) {
             pass2 = false

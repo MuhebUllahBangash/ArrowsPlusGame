@@ -56,11 +56,11 @@ enum class RankTier(
     val promotionMessage: String
 ) {
     BRONZE("Bronze Explorer", "Bronze", 1, 25, Color(0xFFCD7F32), R.drawable.rank_bronze, R.drawable.bg_bronze, "Master the basics in the Bronze stage!"),
-    SILVER("Silver Tactician", "Silver", 26, 60, Color(0xFF64748B), R.drawable.rank_silver, R.drawable.bg_silver, "Bronze cleared! +3 Bonus Hints & +3 Resets unlocked."),
-    GOLD("Gold Strategist", "Gold", 61, 100, Color(0xFFEAB308), R.drawable.rank_gold, R.drawable.bg_gold, "Brilliant focus! +3 Bonus Hints & +3 Resets unlocked."),
-    PLATINUM("Platinum Master", "Platinum", 101, 180, Color(0xFF06B6D4), R.drawable.rank_platinum, R.drawable.bg_platinum, "100 stages conquered! +3 Bonus Hints & +3 Resets!"),
-    DIAMOND("Diamond Grandmaster", "Diamond", 181, 270, Color(0xFF2563EB), R.drawable.rank_diamond, R.drawable.bg_diamond, "Elite mind! +3 Bonus Hints & +3 Resets unlocked!"),
-    LEGEND("Apex Legend", "Legend", 271, 400, Color(0xFF7C3AED), R.drawable.rank_legend, R.drawable.bg_legend, "Final 400-stage chapter! +3 Bonus Hints & +3 Resets!");
+    SILVER("Silver Tactician", "Silver", 26, 60, Color(0xFF64748B), R.drawable.rank_silver, R.drawable.bg_silver, "Bronze cleared! Welcome to the Silver Tactician tier."),
+    GOLD("Gold Strategist", "Gold", 61, 100, Color(0xFFEAB308), R.drawable.rank_gold, R.drawable.bg_gold, "Brilliant focus! Welcome to the Gold Strategist tier."),
+    PLATINUM("Platinum Master", "Platinum", 101, 180, Color(0xFF06B6D4), R.drawable.rank_platinum, R.drawable.bg_platinum, "100 stages conquered! Precision gets serious now."),
+    DIAMOND("Diamond Grandmaster", "Diamond", 181, 270, Color(0xFF2563EB), R.drawable.rank_diamond, R.drawable.bg_diamond, "Elite mind! Welcome to the Diamond Grandmaster tier."),
+    LEGEND("Apex Legend", "Legend", 271, 400, Color(0xFF7C3AED), R.drawable.rank_legend, R.drawable.bg_legend, "Final 400-stage chapter unlocked! Conquer all levels!");
 
     companion object {
         fun forLevel(level: Int): RankTier =

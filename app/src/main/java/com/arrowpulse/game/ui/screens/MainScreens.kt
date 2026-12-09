@@ -37,7 +37,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.activity.compose.BackHandler
 import com.arrowpulse.game.R
+import com.arrowpulse.game.data.SavedLevelProgress
 import com.arrowpulse.game.engine.LevelGenerator
 import com.arrowpulse.game.model.*
 import com.arrowpulse.game.ui.components.*
@@ -98,7 +100,8 @@ fun LevelMapScreen(
     soundEnabled: Boolean,
     onToggleSound: () -> Unit,
     onSelectSound: () -> Unit,
-    onPlayLevel: (Int) -> Unit
+    onPlayLevel: (Int) -> Unit,
+    onRequestExit: () -> Unit
 ) {
     var selectedLevel by remember(maxUnlockedLevel) { mutableIntStateOf(maxUnlockedLevel) }
     val levels = remember { (1..TOTAL_GAME_LEVELS).toList() }
@@ -109,7 +112,6 @@ fun LevelMapScreen(
         listState.scrollToItem(targetIdx)
     }
 
-    // Detect which Rank stage the user is currently viewing while scrolling!
     val visibleRank by remember {
         derivedStateOf {
             val midLevel = (listState.firstVisibleItemIndex + 3).coerceIn(1, TOTAL_GAME_LEVELS)
@@ -128,7 +130,6 @@ fun LevelMapScreen(
     val clearedCount = (maxUnlockedLevel - 1).coerceAtLeast(0)
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Dynamic Smoothly Crossfading Background per Rank Stage (Bronze -> Silver -> Gold -> Platinum -> Diamond -> Legend)
         Crossfade(
             targetState = visibleRank,
             animationSpec = tween(durationMillis = 650),
@@ -172,7 +173,6 @@ fun LevelMapScreen(
             }
         }
 
-        // Top HUD Pill Bar (Shows currently viewed stage rank!)
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = Color(0xF2FFFFFF),
@@ -249,15 +249,35 @@ fun LevelMapScreen(
             }
         }
 
-        // Cute Animated Waving Cat Companion cheering on the bottom-left!
-        AnimatedStageMascot(rank = visibleRank,
+        AnimatedStageMascot(
+            rank = visibleRank,
             label = "Lvl $selectedLevel!",
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(start = 10.dp, bottom = 76.dp)
         )
 
-        // Sticky Play Selected Level Button
+        // Clean Exit Game Button on Road Map
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = Color(0xF5FFFFFF),
+            border = BorderStroke(1.2.dp, AppColors.CoralError.copy(alpha = 0.45f)),
+            shadowElevation = 5.dp,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = 82.dp)
+                .clickable { onRequestExit() }
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                IconExitDoor(color = AppColors.CoralError, size = 18.dp)
+                Text("Exit", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = AppColors.CoralError)
+            }
+        }
+
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -433,6 +453,9 @@ fun GameplayScreen(
     onPlayWinSound: () -> Unit,
     onPlayRankUpSound: () -> Unit,
     onPlayGameOverSound: () -> Unit,
+    onLoadProgress: (Int) -> SavedLevelProgress?,
+    onSaveProgress: (Int, List<Int>, Int, Int, Int) -> Unit,
+    onClearProgress: (Int) -> Unit,
     onLevelCompleted: (LevelClearSummary) -> LevelClearSummary,
     onBack: () -> Unit
 ) {
@@ -440,49 +463,75 @@ fun GameplayScreen(
     var levelData by remember { mutableStateOf<LevelData?>(null) }
     val remainingArrows = remember { mutableStateListOf<ArrowEntity>() }
 
+    var mistakes by remember { mutableIntStateOf(0) }
+    var movesCount by remember { mutableIntStateOf(0) }
+    var elapsedSec by remember { mutableIntStateOf(0) }
+    var idleSeconds by remember { mutableIntStateOf(0) }
+    var comboCount by remember { mutableIntStateOf(0) }
+    var lastExitMs by remember { mutableLongStateOf(0L) }
+    var isRunning by remember { mutableStateOf(false) }
+    var hintArrowId by remember { mutableStateOf<Int?>(null) }
+    var lastEscaped by remember { mutableStateOf<ArrowEntity?>(null) }
+    var blockedFlash by remember { mutableStateOf<BlockedFlash?>(null) }
+    var winSummary by remember { mutableStateOf<LevelClearSummary?>(null) }
+    var showGameOver by remember { mutableStateOf(false) }
+    var showNoHintDialog by remember { mutableStateOf(false) }
+    var showNoResetDialog by remember { mutableStateOf(false) }
+    var showExitConfirmDialog by remember { mutableStateOf(false) }
+    var confettiTick by remember { mutableIntStateOf(0) }
+
+    // Intercept system back button during gameplay to show "Are you sure?" dialog
+    BackHandler(enabled = winSummary == null && !showGameOver && !showNoHintDialog && !showNoResetDialog) {
+        if (showExitConfirmDialog) {
+            showExitConfirmDialog = false
+        } else {
+            showExitConfirmDialog = true
+        }
+    }
+
+    // Generate & restore saved mid-level progress whenever activeLevel changes!
     LaunchedEffect(activeLevel) {
+        isRunning = false
+        winSummary = null
+        showGameOver = false
+        showExitConfirmDialog = false
+        hintArrowId = null
+        lastEscaped = null
+        blockedFlash = null
+
         val generated = withContext(Dispatchers.Default) {
             runCatching { LevelGenerator.generateLevel(activeLevel) }.getOrElse {
-                LevelData(
-                    levelNumber = activeLevel,
-                    gridSize = 9,
-                    shapeName = "Puzzle",
-                    shapeCells = setOf(GridPoint(3, 4), GridPoint(4, 4), GridPoint(5, 4)),
-                    arrows = listOf(ArrowEntity(1, listOf(GridPoint(3, 4), GridPoint(4, 4), GridPoint(5, 4)), Direction.RIGHT, 0))
-                )
+                val safeArrows = (1..7).map { i ->
+                    ArrowEntity(i, listOf(GridPoint(2, i + 1), GridPoint(4, i + 1), GridPoint(6, i + 1)), Direction.RIGHT, i % 7)
+                }
+                LevelData(activeLevel, 11, "Puzzle", safeArrows.flatMap { it.points }.toSet(), safeArrows)
             }
         }
         levelData = generated
+
+        val saved = onLoadProgress(activeLevel)
         remainingArrows.clear()
-        remainingArrows.addAll(generated.arrows)
-    }
-
-    val currentData = levelData
-    if (currentData == null) {
-        Box(modifier = Modifier.fillMaxSize().background(AppColors.BgLight), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = AppColors.IndigoAccent)
+        if (saved != null) {
+            val restored = generated.arrows.filter { it.id in saved.remainingIds }
+            if (restored.isNotEmpty()) {
+                remainingArrows.addAll(restored)
+                mistakes = saved.mistakes
+                movesCount = saved.moves
+                elapsedSec = saved.elapsedSec
+            } else {
+                remainingArrows.addAll(generated.arrows)
+                mistakes = 0; movesCount = 0; elapsedSec = 0
+            }
+        } else {
+            remainingArrows.addAll(generated.arrows)
+            mistakes = 0; movesCount = 0; elapsedSec = 0
         }
-        return
+        idleSeconds = 0
+        comboCount = 0
+        isRunning = true
     }
-    val levelDataNonNull = currentData
 
-    var mistakes by remember(levelDataNonNull) { mutableIntStateOf(0) }
-    var movesCount by remember(levelDataNonNull) { mutableIntStateOf(0) }
-    var elapsedSec by remember(levelDataNonNull) { mutableIntStateOf(0) }
-    var idleSeconds by remember(levelDataNonNull) { mutableIntStateOf(0) }
-    var comboCount by remember(levelDataNonNull) { mutableIntStateOf(0) }
-    var lastExitMs by remember(levelDataNonNull) { mutableLongStateOf(0L) }
-    var isRunning by remember(levelDataNonNull) { mutableStateOf(true) }
-    var hintArrowId by remember(levelDataNonNull) { mutableStateOf<Int?>(null) }
-    var lastEscaped by remember(levelDataNonNull) { mutableStateOf<ArrowEntity?>(null) }
-    var blockedFlash by remember(levelDataNonNull) { mutableStateOf<BlockedFlash?>(null) }
-    var winSummary by remember(levelDataNonNull) { mutableStateOf<LevelClearSummary?>(null) }
-    var showGameOver by remember(levelDataNonNull) { mutableStateOf(false) }
-    var showNoHintDialog by remember { mutableStateOf(false) }
-    var showNoResetDialog by remember { mutableStateOf(false) }
-    var confettiTick by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(levelDataNonNull, isRunning) {
+    LaunchedEffect(activeLevel, isRunning) {
         while (isRunning) {
             delay(1000)
             elapsedSec++
@@ -504,7 +553,6 @@ fun GameplayScreen(
         }
     }
 
-    // Pop-bounce attention animation on Hint Button when player pauses >= 7 seconds!
     val showHintAttention = isRunning && hintsRemaining > 0 && hintArrowId == null && idleSeconds >= 7
     val hintInf = rememberInfiniteTransition(label = "hintPopAnim")
     val hintAttnScale by hintInf.animateFloat(
@@ -533,11 +581,38 @@ fun GameplayScreen(
     )
 
     fun resetBoard() {
+        val data = levelData ?: return
+        onClearProgress(activeLevel)
         remainingArrows.clear()
-        remainingArrows.addAll(levelDataNonNull.arrows)
-        mistakes = 0; movesCount = 0; elapsedSec = 0; idleSeconds = 0; comboCount = 0
-        isRunning = true; hintArrowId = null; lastEscaped = null
-        blockedFlash = null; winSummary = null; showGameOver = false
+        remainingArrows.addAll(data.arrows)
+        mistakes = 0
+        movesCount = 0
+        elapsedSec = 0
+        idleSeconds = 0
+        comboCount = 0
+        isRunning = true
+        hintArrowId = null
+        lastEscaped = null
+        blockedFlash = null
+        winSummary = null
+        showGameOver = false
+    }
+
+    fun goToNextLevel(nextLv: Int) {
+        winSummary = null
+        showGameOver = false
+        hintArrowId = null
+        lastEscaped = null
+        blockedFlash = null
+        activeLevel = nextLv.coerceAtMost(TOTAL_GAME_LEVELS)
+    }
+
+    val currentData = levelData
+    if (currentData == null) {
+        Box(modifier = Modifier.fillMaxSize().background(AppColors.BgLight), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = AppColors.IndigoAccent)
+        }
+        return
     }
 
     val rank = RankTier.forLevel(activeLevel)
@@ -580,7 +655,7 @@ fun GameplayScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("Level $activeLevel", fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, color = AppColors.TextPrimary)
                     Text(
-                        "${levelDataNonNull.shapeName} • ${remainingArrows.size} left",
+                        "${currentData.shapeName} • ${remainingArrows.size} left",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = AppColors.TextSecondary
@@ -656,8 +731,8 @@ fun GameplayScreen(
                 ) {
                     ArrowBoardCanvas(
                         levelKey = activeLevel,
-                        gridSize = levelDataNonNull.gridSize,
-                        shapeCells = levelDataNonNull.shapeCells,
+                        gridSize = currentData.gridSize,
+                        shapeCells = currentData.shapeCells,
                         remainingArrows = remainingArrows,
                         hintArrowId = hintArrowId,
                         lastEscapedArrow = lastEscaped,
@@ -666,7 +741,7 @@ fun GameplayScreen(
                             if (!isRunning) return@ArrowBoardCanvas
                             idleSeconds = 0
                             movesCount++
-                            val hit = LevelGenerator.findBlockingHitPoint(tapped, remainingArrows, levelDataNonNull.gridSize)
+                            val hit = LevelGenerator.findBlockingHitPoint(tapped, remainingArrows, currentData.gridSize)
                             if (hit == null) {
                                 val now = System.currentTimeMillis()
                                 comboCount = if (now - lastExitMs < 1400L) comboCount + 1 else 0
@@ -676,8 +751,12 @@ fun GameplayScreen(
                                 if (hintArrowId == tapped.id) hintArrowId = null
                                 lastEscaped = tapped
                                 remainingArrows.remove(tapped)
+                                if (remainingArrows.isNotEmpty()) {
+                                    onSaveProgress(activeLevel, remainingArrows.map { it.id }, mistakes, movesCount, elapsedSec)
+                                }
 
                                 if (remainingArrows.isEmpty()) {
+                                    onClearProgress(activeLevel)
                                     isRunning = false
                                     val draft = LevelClearSummary(
                                         levelNumber = activeLevel,
@@ -700,10 +779,12 @@ fun GameplayScreen(
                                 blockedFlash = BlockedFlash(tapped.id, tapped.head, hit, steps.coerceAtLeast(1))
 
                                 if (mistakes >= MAX_MISTAKES) {
+                                    onClearProgress(activeLevel)
                                     isRunning = false
                                     onPlayGameOverSound()
                                     showGameOver = true
                                 } else {
+                                    onSaveProgress(activeLevel, remainingArrows.map { it.id }, mistakes, movesCount, elapsedSec)
                                     onPlayBlockedSound()
                                 }
                             }
@@ -712,7 +793,6 @@ fun GameplayScreen(
                 }
             }
 
-            // Bottom Controls: Back (Left) | Attention-Popping Hint (Center) | Reset (Right)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -725,14 +805,13 @@ fun GameplayScreen(
                     color = AppColors.BgCard,
                     border = BorderStroke(1.dp, AppColors.BorderSoft),
                     shadowElevation = 2.dp,
-                    modifier = Modifier.size(56.dp).clickable { onBack() }
+                    modifier = Modifier.size(56.dp).clickable { showExitConfirmDialog = true }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         IconBackArrow(color = AppColors.TextPrimary, size = 24.dp)
                     }
                 }
 
-                // Hint Button with Idle Attention Pop-Bounce + Expanding Ring!
                 Box(contentAlignment = Alignment.Center) {
                     if (showHintAttention) {
                         Box(
@@ -768,7 +847,7 @@ fun GameplayScreen(
                                     if (!isRunning) return@clickable
                                     idleSeconds = 0
                                     val candidate = remainingArrows.firstOrNull {
-                                        LevelGenerator.findBlockingHitPoint(it, remainingArrows, levelDataNonNull.gridSize) == null
+                                        LevelGenerator.findBlockingHitPoint(it, remainingArrows, currentData.gridSize) == null
                                     } ?: return@clickable
 
                                     if (onConsumeHint()) {
@@ -797,7 +876,6 @@ fun GameplayScreen(
                     }
                 }
 
-                // Reset Button + Count Badge
                 Box(contentAlignment = Alignment.TopEnd) {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
@@ -858,7 +936,7 @@ fun GameplayScreen(
                                     if (onBuyHintWithCoins()) {
                                         showNoHintDialog = false
                                         val candidate = remainingArrows.firstOrNull {
-                                            LevelGenerator.findBlockingHitPoint(it, remainingArrows, levelDataNonNull.gridSize) == null
+                                            LevelGenerator.findBlockingHitPoint(it, remainingArrows, currentData.gridSize) == null
                                         }
                                         if (candidate != null) {
                                             hintArrowId = candidate.id
@@ -913,6 +991,58 @@ fun GameplayScreen(
                         }
                         TextButton(onClick = { showNoResetDialog = false }) {
                             Text("Close", color = AppColors.TextSecondary, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showExitConfirmDialog) {
+            Dialog(onDismissRequest = { showExitConfirmDialog = false }) {
+                Card(
+                    shape = RoundedCornerShape(28.dp),
+                    colors = CardDefaults.cardColors(containerColor = AppColors.BgCard),
+                    border = BorderStroke(1.dp, AppColors.BorderSoft)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("Leave Level?", fontSize = 23.sp, fontWeight = FontWeight.ExtraBold, color = AppColors.TextPrimary)
+                        Text(
+                            "Are you sure you want to go back? Your progress on Level $activeLevel is saved!",
+                            fontSize = 14.sp,
+                            color = AppColors.TextSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    showExitConfirmDialog = false
+                                    if (remainingArrows.isNotEmpty() && (remainingArrows.size < currentData.arrows.size || mistakes > 0)) {
+                                        onSaveProgress(activeLevel, remainingArrows.map { it.id }, mistakes, movesCount, elapsedSec)
+                                    }
+                                    onBack()
+                                },
+                                modifier = Modifier.weight(1f).height(48.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.5.dp, AppColors.BorderSoft)
+                            ) {
+                                Text("Yes, Exit", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = AppColors.CoralError, maxLines = 1, softWrap = false)
+                            }
+                            Button(
+                                onClick = { showExitConfirmDialog = false },
+                                modifier = Modifier.weight(1f).height(48.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = AppColors.IndigoAccent)
+                            ) {
+                                Text("Stay", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, softWrap = false)
+                            }
                         }
                     }
                 }
@@ -1004,26 +1134,22 @@ fun GameplayScreen(
                                         shape = RoundedCornerShape(16.dp),
                                         border = BorderStroke(1.5.dp, AppColors.BorderSoft)
                                     ) {
-                                        Text("Road Map", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary)
+                                        Text("Road Map", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary, maxLines = 1, softWrap = false)
                                     }
                                     if (!win.completedFinal400) {
                                         Button(
-                                            onClick = {
-                                                activeLevel = (win.levelNumber + 1).coerceAtMost(TOTAL_GAME_LEVELS)
-                                                // Auto-loaded asynchronously via LaunchedEffect(activeLevel)
-                                            },
+                                            onClick = { goToNextLevel(win.levelNumber + 1) },
                                             modifier = Modifier.weight(1f).height(50.dp),
                                             shape = RoundedCornerShape(16.dp),
                                             colors = ButtonDefaults.buttonColors(containerColor = AppColors.IndigoAccent)
                                         ) {
-                                            Text("Next Level", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                            Text("Next Level", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, softWrap = false)
                                         }
                                     }
                                 }
                             }
                         }
                     } else {
-                        // Ultra-Simple Clean Congratulations Card + Side-by-Side Buttons
                         Card(
                             shape = RoundedCornerShape(30.dp),
                             colors = CardDefaults.cardColors(containerColor = AppColors.BgCard),
@@ -1059,25 +1185,21 @@ fun GameplayScreen(
                                         shape = RoundedCornerShape(16.dp),
                                         border = BorderStroke(1.5.dp, AppColors.BorderSoft)
                                     ) {
-                                        Text("Road Map", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary)
+                                        Text("Road Map", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = AppColors.TextPrimary, maxLines = 1, softWrap = false)
                                     }
                                     Button(
-                                        onClick = {
-                                            activeLevel = (win.levelNumber + 1).coerceAtMost(TOTAL_GAME_LEVELS)
-                                            // Auto-loaded asynchronously via LaunchedEffect(activeLevel)
-                                        },
+                                        onClick = { goToNextLevel(win.levelNumber + 1) },
                                         modifier = Modifier.weight(1f).height(50.dp),
                                         shape = RoundedCornerShape(16.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = AppColors.IndigoAccent)
                                     ) {
-                                        Text("Next Level", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                        Text("Next Level", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
                         }
                     }
 
-                    // Confetti drawn AFTER Card so celebration ribbons rain IN FRONT OF / OVER the Card!
                     ConfettiOverlay(
                         triggerKey = confettiTick,
                         pieceCount = if (win.promotedToRank != null || win.completedFinal400) 150 else 100
@@ -1097,7 +1219,6 @@ fun RanksScreen(
     resetsRemaining: Int
 ) {
     val currentTier = RankTier.forLevel(maxUnlockedLevel)
-    val cleared = (maxUnlockedLevel - 1).coerceAtLeast(0)
 
     val infTransition = rememberInfiniteTransition(label = "rankAnim")
     val pulseScale by infTransition.animateFloat(
@@ -1124,58 +1245,67 @@ fun RanksScreen(
             .fillMaxSize()
             .background(AppColors.BgLight)
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text(title, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = AppColors.TextPrimary)
-
+        // Minimal Game-HUD Top Row: Title (Left) + Clean Icon & Count Pills (Right)
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            GameStatTile(
-                label = "Cleared",
-                value = "$cleared/400",
-                bg = Color(0xFFECFDF5),
-                border = Color(0xFFA7F3D0),
-                textColor = Color(0xFF065F46),
-                modifier = Modifier.weight(1f)
+            Text(title, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = AppColors.TextPrimary)
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                IconCheckCircle(Color(0xFFD1FAE5), AppColors.EmeraldSuccess, Color(0xFF059669), 20.dp)
-            }
-            GameStatTile(
-                label = "Coins",
-                value = "$coins",
-                bg = Color(0xFFFEF3C7),
-                border = Color(0xFFFDE68A),
-                textColor = Color(0xFF92400E),
-                modifier = Modifier.weight(1f)
-            ) {
-                IconCoinCustom(size = 20.dp)
-            }
-            GameStatTile(
-                label = "Hints",
-                value = "$hintsRemaining",
-                bg = Color(0xFFFFEDD5),
-                border = Color(0xFFFDBA74),
-                textColor = Color(0xFF9A3412),
-                modifier = Modifier.weight(1f)
-            ) {
-                IconHintBulb(color = AppColors.AmberHint, size = 20.dp)
-            }
-            GameStatTile(
-                label = "Resets",
-                value = "$resetsRemaining",
-                bg = Color(0xFFEEF2FF),
-                border = Color(0xFFC7D2FE),
-                textColor = Color(0xFF3730A3),
-                modifier = Modifier.weight(1f)
-            ) {
-                IconResetLoop(color = AppColors.IndigoAccent, size = 20.dp)
+                Surface(
+                    shape = RoundedCornerShape(99.dp),
+                    color = Color(0xFFFEF3C7),
+                    border = BorderStroke(1.dp, Color(0xFFFDE68A))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        IconCoinCustom(size = 16.dp)
+                        Text("$coins", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF92400E))
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(99.dp),
+                    color = Color(0xFFFFEDD5),
+                    border = BorderStroke(1.dp, Color(0xFFFDBA74))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        IconHintBulb(color = AppColors.AmberHint, size = 15.dp)
+                        Text("$hintsRemaining", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF9A3412))
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(99.dp),
+                    color = Color(0xFFEEF2FF),
+                    border = BorderStroke(1.dp, Color(0xFFC7D2FE))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        IconResetLoop(color = AppColors.IndigoAccent, size = 15.dp)
+                        Text("$resetsRemaining", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = AppColors.IndigoAccent)
+                    }
+                }
             }
         }
-
-        Text("Rank Progression (400 Stages)", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = AppColors.TextSecondary)
 
         RankTier.entries.forEach { tier ->
             val isUnlocked = maxUnlockedLevel >= tier.minLevel
@@ -1298,35 +1428,6 @@ fun RanksScreen(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun GameStatTile(
-    label: String,
-    value: String,
-    bg: Color,
-    border: Color,
-    textColor: Color,
-    modifier: Modifier = Modifier,
-    icon: @Composable () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = bg,
-        border = BorderStroke(1.2.dp, border),
-        shadowElevation = 2.dp,
-        modifier = modifier
-    ) {
-        Column(
-            modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            icon()
-            Text(value, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = textColor)
-            Text(label, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = textColor.copy(alpha = 0.78f))
         }
     }
 }

@@ -74,12 +74,17 @@ fun ArrowBoardCanvas(
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
 
+    // Always invoke the freshest lambda even across Next Level transitions!
+    val latestOnArrowTapped by rememberUpdatedState(onArrowTapped)
+    val latestRemaining by rememberUpdatedState(remainingArrows)
+
     LaunchedEffect(levelKey) {
         zoomScale = 1f
         panOffset = Offset.Zero
+        escapingList.clear()
     }
 
-    LaunchedEffect(lastEscapedArrow?.id) {
+    LaunchedEffect(lastEscapedArrow?.id, levelKey) {
         val escaped = lastEscapedArrow ?: return@LaunchedEffect
         val item = EscapingArrowAnim(escaped)
         escapingList.add(item)
@@ -119,7 +124,7 @@ fun ArrowBoardCanvas(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(remainingArrows, gridSize) {
+                .pointerInput(levelKey, gridSize) {
                     val touchSlop = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val firstDown = awaitFirstDown(requireUnconsumed = false)
@@ -188,7 +193,7 @@ fun ArrowBoardCanvas(
                             var bestArrow: ArrowEntity? = null
                             var bestDist = cellSize * 0.72f
 
-                            for (arrow in remainingArrows) {
+                            for (arrow in latestRemaining) {
                                 for (i in 0 until arrow.points.size - 1) {
                                     val d = pointToSegmentDist(boardTap, toPx(arrow.points[i]), toPx(arrow.points[i + 1]))
                                     if (d < bestDist) {
@@ -197,12 +202,13 @@ fun ArrowBoardCanvas(
                                     }
                                 }
                             }
-                            bestArrow?.let { onArrowTapped(it) }
+                            bestArrow?.let { latestOnArrowTapped(it) }
                         }
                     }
                 }
         ) {
             if (size.width < 16f || size.height < 16f) return@Canvas
+
             val availMin = min(size.width, size.height) * 0.90f
             val maxCellPx = 20.dp.toPx()
             val cellSize = min(availMin / gridSize.coerceAtLeast(1), maxCellPx).coerceAtLeast(4f)
@@ -211,7 +217,6 @@ fun ArrowBoardCanvas(
             val gy0 = (size.height - totalGridW) * 0.5f
             val boardExtent = max(size.width, size.height)
 
-            // Slim, crisp arrows centered inside the full-height board
             val strokeW = (cellSize * 0.21f).coerceIn(2.0.dp.toPx(), 4.2.dp.toPx())
             val headSize = (cellSize * 0.39f).coerceIn(4.0.dp.toPx(), 7.6.dp.toPx())
 
@@ -222,24 +227,21 @@ fun ArrowBoardCanvas(
                 translate(left = panOffset.x, top = panOffset.y)
                 scale(scaleX = zoomScale, scaleY = zoomScale, pivot = center)
             }) {
-                // Full-area edge-to-edge 0.5-step micro-dot matrix across the entire tall board card!
                 val edgePad = 12.dp.toPx()
                 val halfStep = cellSize * 0.5f
-                val iMin = ceil(((edgePad - gx0) / halfStep).toDouble()).toInt()
-                val iMax = floor(((size.width - edgePad - gx0) / halfStep).toDouble()).toInt()
-                val jMin = ceil(((edgePad - gy0) / halfStep).toDouble()).toInt()
-                val jMax = floor(((size.height - edgePad - gy0) / halfStep).toDouble()).toInt()
+                val iMin = ceil(((edgePad - gx0) / halfStep).toDouble()).toInt().coerceAtLeast(-60)
+                val iMax = floor(((size.width - edgePad - gx0) / halfStep).toDouble()).toInt().coerceAtMost(120)
+                val jMin = ceil(((edgePad - gy0) / halfStep).toDouble()).toInt().coerceAtLeast(-60)
+                val jMax = floor(((size.height - edgePad - gy0) / halfStep).toDouble()).toInt().coerceAtMost(120)
 
                 val dotRadius = (cellSize * 0.056f).coerceIn(1.0.dp.toPx(), 1.65.dp.toPx())
                 val midDotRadius = dotRadius * 0.72f
 
-                val safeJMin = jMin.coerceAtLeast(-60); val safeJMax = jMax.coerceAtMost(120)
-                val safeIMin = iMin.coerceAtLeast(-60); val safeIMax = iMax.coerceAtMost(120)
-                for (j in safeJMin..safeJMax) {
+                for (j in jMin..jMax) {
                     val py = gy0 + j * halfStep
                     val jOdd = j.mod(2) == 1
                     val gy = (j - 1) / 2
-                    for (i in safeIMin..safeIMax) {
+                    for (i in iMin..iMax) {
                         val px = gx0 + i * halfStep
                         val iOdd = i.mod(2) == 1
                         val gx = (i - 1) / 2
@@ -328,7 +330,7 @@ fun ArrowBoardCanvas(
                     }
             ) {
                 Text(
-                    text = String.format("%.1fx • Reset", zoomScale),
+                    text = String.format(java.util.Locale.US, "%.1fx • Reset", zoomScale),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = AppColors.IndigoAccent,

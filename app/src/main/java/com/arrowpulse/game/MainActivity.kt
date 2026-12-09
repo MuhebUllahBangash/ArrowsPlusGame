@@ -7,6 +7,14 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.window.Dialog
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -97,6 +105,7 @@ class MainActivity : ComponentActivity() {
 
                 val strings = stringsFor(currentLang)
                 var activeGameLevel by remember { mutableStateOf<Int?>(null) }
+                var showExitAppDialog by remember { mutableStateOf(false) }
 
                 LaunchedEffect(Unit) {
                     delay(1100)
@@ -193,9 +202,13 @@ class MainActivity : ComponentActivity() {
                             if (soundEnabled) soundEngine.playGameOver()
                             if (vibrationEnabled) vibrate(160)
                         },
+                        onLoadProgress = { lv -> prefs.getSavedLevelProgress(lv) },
+                        onSaveProgress = { lv, ids, m, mv, sec -> prefs.saveInProgressLevel(lv, ids, m, mv, sec) },
+                        onClearProgress = { lv -> prefs.clearSavedLevelProgress(lv) },
                         onLevelCompleted = { summary ->
                             prefs.saveBestTimeForLevel(summary.levelNumber, summary.timeTakenSec)
 
+                            val isNewClear = summary.levelNumber >= maxUnlockedLevel
                             val nextLv = (summary.levelNumber + 1).coerceAtMost(TOTAL_GAME_LEVELS)
                             if (nextLv > maxUnlockedLevel) {
                                 maxUnlockedLevel = nextLv
@@ -203,9 +216,7 @@ class MainActivity : ComponentActivity() {
                                 prefs.currentLevel = nextLv
                             }
 
-                            val perfectBonusCoins = if (summary.mistakesCount == 0) 15 else 0
-                            val baseCoins = 15 + (summary.levelNumber / 10)
-                            val totalCoinsEarned = baseCoins + perfectBonusCoins
+                            val totalCoinsEarned = if (isNewClear) 10 else 0
 
                             val clearedRank = RankTier.forLevel(summary.levelNumber)
                             val nextRank = RankTier.nextTier(clearedRank)
@@ -218,19 +229,18 @@ class MainActivity : ComponentActivity() {
                                 nextRank
                             } else null
 
-                            val bonusHintsEarned = when {
-                                promotedRank != null -> 3
-                                summary.mistakesCount == 0 || summary.levelNumber % 3 == 0 -> 1
-                                else -> 0
-                            }
-                            val bonusResetsEarned = when {
-                                promotedRank != null -> 3
-                                summary.mistakesCount == 0 || summary.levelNumber % 2 == 0 -> 1
-                                else -> 0
+                            // Grant ONLY +1 Hint and +1 Reset every 10 levels (10, 20, 30...) on first clear
+                            val hitTenMilestone = (summary.levelNumber % 10 == 0) && (summary.levelNumber > prefs.lastBonusMilestone)
+                            val bonusHintsEarned = if (hitTenMilestone) 1 else 0
+                            val bonusResetsEarned = if (hitTenMilestone) 1 else 0
+                            if (hitTenMilestone) {
+                                prefs.lastBonusMilestone = summary.levelNumber
                             }
 
-                            coins += totalCoinsEarned
-                            prefs.coins = coins
+                            if (totalCoinsEarned > 0) {
+                                coins += totalCoinsEarned
+                                prefs.coins = coins
+                            }
                             if (bonusHintsEarned > 0) {
                                 hintsRemaining += bonusHintsEarned
                                 prefs.hintsRemaining = hintsRemaining
@@ -254,6 +264,57 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                 } else {
+                    BackHandler(enabled = true) {
+                        if (showExitAppDialog) showExitAppDialog = false
+                        else showExitAppDialog = true
+                    }
+
+                    if (showExitAppDialog) {
+                        Dialog(onDismissRequest = { showExitAppDialog = false }) {
+                            Card(
+                                shape = RoundedCornerShape(28.dp),
+                                colors = CardDefaults.cardColors(containerColor = AppColors.BgCard),
+                                border = BorderStroke(1.dp, AppColors.BorderSoft)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Text("Exit ArrowPulse?", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = AppColors.TextPrimary)
+                                    Text(
+                                        "Are you sure you want to close the game?",
+                                        fontSize = 14.sp,
+                                        color = AppColors.TextSecondary,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { finish() },
+                                            modifier = Modifier.weight(1f).height(48.dp),
+                                            shape = RoundedCornerShape(16.dp),
+                                            border = BorderStroke(1.5.dp, AppColors.BorderSoft)
+                                        ) {
+                                            Text("Exit", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = AppColors.CoralError, maxLines = 1, softWrap = false)
+                                        }
+                                        Button(
+                                            onClick = { showExitAppDialog = false },
+                                            modifier = Modifier.weight(1f).height(48.dp),
+                                            shape = RoundedCornerShape(16.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = AppColors.IndigoAccent)
+                                        ) {
+                                            Text("Stay", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Scaffold(
                         containerColor = AppColors.BgLight,
                         bottomBar = {
@@ -334,6 +395,10 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onSelectSound = {
                                         if (soundEnabled) soundEngine.playClick()
+                                    },
+                                    onRequestExit = {
+                                        if (soundEnabled) soundEngine.playClick()
+                                        showExitAppDialog = true
                                     },
                                     onPlayLevel = { lv ->
                                         if (soundEnabled) soundEngine.playClick()

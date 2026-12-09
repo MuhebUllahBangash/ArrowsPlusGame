@@ -353,3 +353,25 @@ fun IconChevronRight(color: Color, size: Dp = 18.dp) {
         drawPath(p, color, style = Stroke(w * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }
+
+@Composable
+fun IconExitDoor(color: Color, size: Dp = 20.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width; val h = this.size.height
+        val sw = w * 0.095f
+        val frame = Path().apply {
+            moveTo(w * 0.56f, h * 0.22f)
+            lineTo(w * 0.24f, h * 0.22f)
+            lineTo(w * 0.24f, h * 0.78f)
+            lineTo(w * 0.56f, h * 0.78f)
+        }
+        drawPath(frame, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawLine(color, Offset(w * 0.44f, h * 0.50f), Offset(w * 0.84f, h * 0.50f), sw, StrokeCap.Round)
+        val tip = Path().apply {
+            moveTo(w * 0.68f, h * 0.34f)
+            lineTo(w * 0.85f, h * 0.50f)
+            lineTo(w * 0.68f, h * 0.66f)
+        }
+        drawPath(tip, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
